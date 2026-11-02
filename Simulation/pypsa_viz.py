@@ -461,6 +461,62 @@ def build_market_outcomes_tables(
     return dispatch_outcomes, market_totals
 
 
+def build_storage_diagnostics(
+    network,
+    *,
+    storage_name: str,
+    price_bus: str = "NEM",
+    high_price_threshold: float | None = None,
+) -> pd.DataFrame:
+    if storage_name not in network.storage_units.index:
+        raise ValueError("storage_name must reference an existing StorageUnit")
+
+    weights = _snapshot_hours(network)
+    charge = network.storage_units_t.p_store[storage_name].clip(lower=0.0)
+    discharge = network.storage_units_t.p_dispatch[storage_name].clip(lower=0.0)
+    soc = network.storage_units_t.state_of_charge[storage_name]
+    price = network.buses_t.marginal_price[price_bus]
+
+    total_charged = (charge * weights).sum()
+    total_discharged = (discharge * weights).sum()
+    rt_efficiency = total_discharged / total_charged if total_charged > 0 else 0.0
+    arbitrage_value = (discharge * price * weights).sum() - (charge * price * weights).sum()
+
+    power_capacity = float(network.storage_units.at[storage_name, "p_nom"])
+    energy_capacity = power_capacity * float(network.storage_units.at[storage_name, "max_hours"])
+    full_cycles = total_discharged / energy_capacity if energy_capacity > 0 else 0.0
+    near_full_hours = (soc >= 0.95 * energy_capacity).mul(weights, axis=0).sum()
+    high_discharge_hours = (discharge >= 0.75 * power_capacity).mul(weights, axis=0).sum()
+
+    threshold = (
+        high_price_threshold
+        if high_price_threshold is not None
+        else max(120.0, float(price.quantile(0.95)))
+    )
+    discharge_high_price_mwh = (discharge[price >= threshold] * weights[price >= threshold]).sum()
+    high_price_discharge_share = (
+        discharge_high_price_mwh / total_discharged if total_discharged > 0 else 0.0
+    )
+
+    return pd.DataFrame(
+        [
+            {
+                "storage": storage_name,
+                "total_charged_mwh": round(total_charged, 1),
+                "total_discharged_mwh": round(total_discharged, 1),
+                "rt_efficiency_realised": round(rt_efficiency, 4),
+                "arbitrage_value_aud": round(arbitrage_value, 0),
+                "full_equivalent_cycles": round(full_cycles, 3),
+                "hours_near_full_soc": round(near_full_hours, 2),
+                "hours_high_discharge": round(high_discharge_hours, 2),
+                "high_price_threshold_aud_per_mwh": round(threshold, 2),
+                "discharge_mwh_above_high_price_threshold": round(discharge_high_price_mwh, 1),
+                "share_of_discharge_above_high_price_threshold": round(high_price_discharge_share, 4),
+            }
+        ]
+    )
+
+
 def build_scenario_kpi_summary(
     *,
     status: str,

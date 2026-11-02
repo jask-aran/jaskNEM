@@ -26,6 +26,7 @@ def _():
     build_market_outcomes_dashboard = pypsa_viz.build_market_outcomes_dashboard
     build_market_outcomes_tables = pypsa_viz.build_market_outcomes_tables
     build_scenario_kpi_summary = pypsa_viz.build_scenario_kpi_summary
+    build_storage_diagnostics = pypsa_viz.build_storage_diagnostics
 
     mplconfigdir = Path(__file__).resolve().parent / ".mplconfig"
     mplconfigdir.mkdir(parents=True, exist_ok=True)
@@ -123,6 +124,7 @@ def _():
         build_market_outcomes_dashboard,
         build_market_outcomes_tables,
         build_scenario_kpi_summary,
+        build_storage_diagnostics,
         export_figure,
         mo,
         np,
@@ -1227,56 +1229,26 @@ def _(n4, n5, output_dir, pd, thermal_units_n4):
 
 
 @app.cell
-def _(n5, output_dir, pd):
-    _dt = 10.0 / 60.0  # hours per 10-min snapshot
-
-    # bess_economics_n5.csv: aggregate BESS charge, discharge, realised efficiency, and arbitrage value.
-    _charge = n5.storage_units_t.p_store["BESS"]
-    _discharge = n5.storage_units_t.p_dispatch["BESS"]
-    _total_charged = (_charge * _dt).sum()
-    _total_discharged = (_discharge * _dt).sum()
-    _rt_eff = _total_discharged / _total_charged if _total_charged > 0 else 0.0
-    _price = n5.buses_t.marginal_price["NEM"]
-    _arb_value = (
-        (_discharge * _price * _dt).sum() - (_charge * _price * _dt).sum()
+def _(build_storage_diagnostics, n5, output_dir):
+    bess_economics_n5 = build_storage_diagnostics(
+        n5,
+        storage_name="BESS",
+        price_bus="NEM",
     )
-    _energy_capacity = (
-        float(n5.storage_units.at["BESS", "p_nom"]) * float(n5.storage_units.at["BESS", "max_hours"])
-    )
-    _full_cycles = _total_discharged / _energy_capacity if _energy_capacity > 0 else 0.0
-    _near_full_hours = (_dt * (_soc := n5.storage_units_t.state_of_charge["BESS"]).ge(0.95 * _energy_capacity).sum())
-    _high_discharge_hours = (_dt * _discharge.ge(0.75 * float(n5.storage_units.at["BESS", "p_nom"])).sum())
-    _high_price_threshold = max(120.0, float(_price.quantile(0.95)))
-    _discharge_high_price_mwh = (_discharge[_price >= _high_price_threshold] * _dt).sum()
-    _high_price_discharge_share = (
-        _discharge_high_price_mwh / _total_discharged if _total_discharged > 0 else 0.0
-    )
-    pd.DataFrame([{
-        "total_charged_mwh": round(_total_charged, 1),
-        "total_discharged_mwh": round(_total_discharged, 1),
-        "rt_efficiency_realised": round(_rt_eff, 4),
-        "arbitrage_value_aud": round(_arb_value, 0),
-        "full_equivalent_cycles": round(_full_cycles, 3),
-        "hours_near_full_soc": round(_near_full_hours, 2),
-        "hours_high_discharge": round(_high_discharge_hours, 2),
-        "high_price_threshold_aud_per_mwh": round(_high_price_threshold, 2),
-        "discharge_mwh_above_high_price_threshold": round(_discharge_high_price_mwh, 1),
-        "share_of_discharge_above_high_price_threshold": round(_high_price_discharge_share, 4),
-    }]).to_csv(output_dir / "bess_economics_n5.csv", index=False)
-    return
+    bess_economics_n5.to_csv(output_dir / "bess_economics_n5.csv", index=False)
+    return (bess_economics_n5,)
 
 
 @app.cell
 def _(
+    bess_economics_n5,
     build_scenario_kpi_summary,
     condition5,
     market_totals_n5,
     n5,
-    output_dir,
-    pd,
     status5,
 ):
-    _bess_economics = pd.read_csv(output_dir / "bess_economics_n5.csv").iloc[0]
+    _bess_economics = bess_economics_n5.iloc[0]
     build_scenario_kpi_summary(
         status=status5,
         condition=condition5,
